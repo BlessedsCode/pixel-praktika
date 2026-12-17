@@ -1,4 +1,4 @@
-import sqlite3
+import pyodbc
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from PIL import Image, ImageTk
@@ -153,7 +153,7 @@ def refresh(*args):
         child.destroy()
     canvas.yview_moveto(0)
     if order_mode:
-        items = db.execute(base.order_sql + ' ORDER BY o.id DESC').fetchall()
+        items = base.select(db, base.order_sql + ' ORDER BY o.id DESC')
         count.config(text='Всего заказов — ' + str(len(items)))
     else:
         if role in ('Менеджер', 'Администратор'):
@@ -248,12 +248,12 @@ def edit(key=None):
                   ('stock', 'На складе'), ('discount', 'Скидка, %')]
     item = {}
     if key is not None:
-        row = db.execute(sql, (key,)).fetchone()
-        if not row:
+        records = base.select(db, sql, key)
+        if not records:
             messagebox.showwarning('Запись не найдена', 'Запись была удалена.')
             refresh()
             return
-        item = dict(row)
+        item = records[0]
         if not order_mode:
             fields.insert(0, ('id', 'ID'))
             item['price'] = base.money(item['price'])
@@ -324,7 +324,7 @@ def edit(key=None):
                 base.save_order(db, data, key)
             else:
                 base.save_product(db, data, key, new_file)
-        except sqlite3.IntegrityError:
+        except pyodbc.IntegrityError:
             messagebox.showerror('Ошибка записи', 'Такой артикул уже есть в базе.', parent=form)
             return
         except ValueError as error:
@@ -345,7 +345,7 @@ def edit(key=None):
             return
         try:
             base.delete(db, key, order_mode)
-        except (ValueError, sqlite3.IntegrityError):
+        except (ValueError, pyodbc.IntegrityError):
             messagebox.showwarning('Удаление запрещено',
                                    'Товар входит в заказ. Удалять такой товар нельзя.', parent=form)
             return
@@ -367,6 +367,8 @@ def edit(key=None):
 
 def problem(kind, error, trace):
     text = 'Не удалось выполнить операцию. Проверьте доступ к файлам приложения.'
+    if isinstance(error, pyodbc.Error):
+        text = 'Ошибка SQL Server. Проверьте подключение и длину полей.\n' + str(error)[:300]
     if isinstance(error, OverflowError):
         text = 'Слишком большое число. Уменьшите значение.'
     messagebox.showerror('Ошибка операции', text, parent=root.grab_current() or root)
@@ -382,7 +384,14 @@ def start():
         root.iconbitmap(default=str(base.folder / 'icon.ico'))
         db = base.connect()
         sign_in()
-    except (OSError, sqlite3.Error, tk.TclError):
+    except (pyodbc.Error, ValueError) as error:
+        messagebox.showerror('Нет подключения к SQL Server',
+                             'Проверьте имя в server.txt и доступ к базе PixelRPO5.\n'
+                             'Для создания базы откройте pixel.sql в SSMS и нажмите F5.\n\n'
+                             + str(error)[:450])
+        root.destroy()
+        return
+    except (OSError, tk.TclError):
         messagebox.showerror('Ошибка запуска', 'Проверьте базу, значок и изображения в папке программы.')
         root.destroy()
         return
@@ -392,5 +401,3 @@ def start():
 
 if __name__ == '__main__':
     start()
-
-

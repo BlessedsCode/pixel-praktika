@@ -1,4 +1,5 @@
-import sqlite3
+import pyodbc
+from uuid import uuid4
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,21 +7,38 @@ from PIL import Image
 import database as base
 
 
+def test_database():
+    name = 'PixelTest_' + uuid4().hex
+    db = base.open_server()
+    base.create_tables(db, name)
+    db.autocommit = False
+    return db, name
+
+
+def close_test_database(db, name):
+    db.rollback()
+    db.autocommit = True
+    db.execute('USE master')
+    if name.startswith('PixelTest_') and name.isidentifier():
+        db.execute(f'DROP DATABASE [{name}]')
+    db.close()
+
+
 class ShopTests(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
-        self.db.row_factory = sqlite3.Row
-        script = (base.folder / 'pixel.sql').read_text(encoding='utf-8')
-        self.db.executescript(script)
+        self.db, self.name = test_database()
 
     def tearDown(self):
-        self.db.close()
+        close_test_database(self.db, self.name)
 
     def test_import(self):
         for table, count in [('products', 30), ('users', 10), ('orders', 12), ('order_items', 28)]:
             total = self.db.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0]
             self.assertEqual(total, count)
-        self.assertEqual(self.db.execute('PRAGMA foreign_key_check').fetchall(), [])
+        cursor = self.db.execute('DBCC CHECKCONSTRAINTS WITH ALL_CONSTRAINTS')
+        if cursor.description:
+            self.assertEqual(cursor.fetchall(), [])
+
 
     def test_login(self):
         self.assertIsNone(base.login(self.db, 'px_admin1', 'ошибка'))
@@ -48,8 +66,8 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(len(base.products(self.db)), 30)
 
     def test_order(self):
-        order = dict(self.db.execute(base.order_sql).fetchone())
-        self.assertRaises(sqlite3.IntegrityError, base.save_order, self.db, order)
+        order = base.select(self.db, base.order_sql + ' WHERE o.id=1')[0]
+        self.assertRaises(pyodbc.IntegrityError, base.save_order, self.db, order)
         order['sku'] = 'Z-1'
         order['pickup'] = '2020-01-01'
         self.assertRaises(ValueError, base.save_order, self.db, order)
@@ -57,7 +75,7 @@ class ShopTests(unittest.TestCase):
         base.save_order(self.db, order)
         order['status'] = 'Выдан'
         base.save_order(self.db, order, 13)
-        row = self.db.execute(base.order_sql + ' WHERE o.id=13').fetchone()
+        row = base.select(self.db, base.order_sql + ' WHERE o.id=13')[0]
         self.assertEqual(row['status'], 'Выдан')
 
     def test_product(self):
@@ -65,7 +83,7 @@ class ShopTests(unittest.TestCase):
         data.update(sku='NEW', price='150,50', stock='3', discount='0')
         data.pop('photo')
         base.save_product(self.db, data)
-        self.assertRaises(sqlite3.IntegrityError, base.save_product, self.db, data)
+        self.assertRaises(pyodbc.IntegrityError, base.save_product, self.db, data)
         data.update(stock='4', sku='OTHER')
         base.save_product(self.db, data, 31)
         row = base.products(self.db, 'NEW')[0]
@@ -94,5 +112,3 @@ class ShopTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
